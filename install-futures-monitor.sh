@@ -39,8 +39,42 @@ download_release_asset() {
     -o "$out" "$url"
 }
 
+download_repo_image() {
+  local parts=() part
+  echo "下载镜像分卷 ..."
+  rm -f "$WORKDIR/$ASSET_NAME" "$WORKDIR/${ASSET_NAME}.part-"*
+  if ! curl -fsSL --retry 5 --retry-delay 3 \
+    -H "Authorization: Bearer $TOKEN" \
+    "https://codeload.github.com/$REPO/tar.gz/refs/heads/$REF" \
+    | tar -xz -C "$WORKDIR" --strip-components=2 --wildcards "*/docker-image/${ASSET_NAME}.part-*"; then
+    return 1
+  fi
+  while IFS= read -r part; do
+    parts+=("$part")
+  done < <(find "$WORKDIR" -maxdepth 1 -type f -name "${ASSET_NAME}.part-*" | sort)
+  if [ "${#parts[@]}" -eq 0 ]; then
+    return 1
+  fi
+  cat "${parts[@]}" > "$WORKDIR/$ASSET_NAME"
+  rm -f "${parts[@]}"
+}
+
+verify_image() {
+  if [ ! -f "$WORKDIR/SHA256SUMS" ]; then
+    download_repo_file 'docker-image/SHA256SUMS' "$WORKDIR/SHA256SUMS" >/dev/null
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$WORKDIR" && sha256sum -c SHA256SUMS)
+  fi
+}
+
 download_repo_file "$DEPLOY_SCRIPT" "$WORKDIR/$DEPLOY_SCRIPT"
-download_release_asset "$ASSET_NAME" "$WORKDIR/$ASSET_NAME"
+if ! download_repo_image || ! verify_image; then
+  echo "分卷下载失败，回退到 Release 附件 ..."
+  rm -f "$WORKDIR/$ASSET_NAME" "$WORKDIR/${ASSET_NAME}.part-"*
+  download_release_asset "$ASSET_NAME" "$WORKDIR/$ASSET_NAME"
+  verify_image
+fi
 chmod +x "$WORKDIR/$DEPLOY_SCRIPT"
 
 echo "下载完成，开始部署..."
