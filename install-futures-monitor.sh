@@ -1,31 +1,47 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 期货监控项目一键拉取并部署脚本 v2（临时使用，下载后请删除仓库）
-# 会自动拉取最新部署脚本，并自动识别 Python 3.11.5+
-# 上次报错：目标机 Python 3.6.8 过旧；新版部署脚本会自动选择 python3.11
 TOKEN="$(printf '%s' 'WG9OaXhZNFk3SkdQNk9GVjdWejR1SHZtNlV2SDZRSlVtZGVKTEF0Y0RNSk90ajNjWWltWVhiYnphblFfVWduQXQwQnhtQ2RTMFFPSVBJT0ExMV90YXBfYnVodGln' | base64 -d | rev)"
 REPO='tangsi123/kaiyuan'
 REF='main'
-DEPLOY_SCRIPT='deploy-futures-monitor.sh'
-ARCHIVE='futures-monitor-20261221.tar.gz'
+DEPLOY_SCRIPT='deploy-futures-monitor-docker.sh'
+ASSET_NAME='futures-monitor-amd64.tar.gz'
 
 WORKDIR="${WORKDIR:-$PWD/futures-deploy}"
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
 
-download() {
-  local name="$1"
-  echo "下载 $name ..."
-  curl -fL \
+download_repo_file() {
+  local path="$1" out="$2"
+  echo "下载 $path ..."
+  curl -fL --retry 5 --retry-delay 3 \
     -H "Authorization: Bearer $TOKEN" \
     -H "Accept: application/vnd.github.raw" \
-    -o "$name" \
-    "https://api.github.com/repos/$REPO/contents/$name?ref=$REF"
+    -o "$out" \
+    "https://api.github.com/repos/$REPO/contents/$path?ref=$REF"
 }
 
-download "$DEPLOY_SCRIPT"
-download "$ARCHIVE"
-chmod +x "$DEPLOY_SCRIPT"
+download_release_asset() {
+  local name="$1" out="$2" json url
+  json="$(curl -fsSL --retry 5 --retry-delay 3 \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/$REPO/releases/latest")"
+  url="$(printf '%s\n' "$json" | grep -B 4 "\"name\": \"$name\"" | grep -m1 -oE 'https://api.github.com/repos/[^"]+/releases/assets/[0-9]+' || true)"
+  if [ -z "$url" ]; then
+    echo "未找到镜像发布包: $name" >&2
+    exit 1
+  fi
+  echo "下载 $name ..."
+  curl -fL --retry 5 --retry-delay 3 \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Accept: application/octet-stream" \
+    -o "$out" "$url"
+}
+
+download_repo_file "$DEPLOY_SCRIPT" "$WORKDIR/$DEPLOY_SCRIPT"
+download_release_asset "$ASSET_NAME" "$WORKDIR/$ASSET_NAME"
+chmod +x "$WORKDIR/$DEPLOY_SCRIPT"
+
 echo "下载完成，开始部署..."
-bash "$DEPLOY_SCRIPT" "$WORKDIR/$ARCHIVE"
+bash "$WORKDIR/$DEPLOY_SCRIPT" "$WORKDIR/$ASSET_NAME"
