@@ -16,6 +16,9 @@ usage() {
   ~/.config/futures-monitor/credentials.env  (权限 600，不会进入仓库)
 之后再次执行会自动读取，无需重复 export。
 
+脚本会自动从旧 futures-monitor 容器挂载或常见目录查找旧 backend.env 和
+persist/db.sqlite3，无需手动指定旧部署目录。
+
 可选环境变量：
   DEPLOY_DIR             安装目录，默认当前目录下 futures-monitor
   FUTURES_MONITOR_REPO   默认 tangsi123/kaiyuan
@@ -85,17 +88,99 @@ PYCRED
 
 load_credentials
 
+detect_old_docker_data() {
+  OLD_ENV_SRC=""
+  OLD_DB_SRC=""
+
+  if [ -n "${OLD_DEPLOY_DIR:-}" ]; then
+    [ -f "$OLD_DEPLOY_DIR/backend.env" ] && OLD_ENV_SRC="$OLD_DEPLOY_DIR/backend.env"
+    [ -f "$OLD_DEPLOY_DIR/persist/db.sqlite3" ] && OLD_DB_SRC="$OLD_DEPLOY_DIR/persist/db.sqlite3"
+    return 0
+  fi
+
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    local ids cid mounts src dest
+    ids="$( { docker ps -aq --filter 'name=^/futures-monitor$' 2>/dev/null || true; docker ps -aq --filter 'ancestor=futures-monitor:latest' 2>/dev/null || true; } | sort -u )"
+    while IFS= read -r cid; do
+      [ -z "$cid" ] && continue
+      mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}{{"\t"}}{{.Destination}}{{"\n"}}{{end}}' "$cid" 2>/dev/null || true)"
+      while IFS=$'\t' read -r src dest; do
+        [ -z "$src" ] && continue
+        case "$dest" in
+          /app/backend/.env)
+            [ -f "$src" ] && [ -z "$OLD_ENV_SRC" ] && OLD_ENV_SRC="$src"
+            ;;
+          /app/backend/db.sqlite3)
+            [ -f "$src" ] && [ -z "$OLD_DB_SRC" ] && OLD_DB_SRC="$src"
+            ;;
+          /app/backend|/app/backend/)
+            [ -f "$src/.env" ] && [ -z "$OLD_ENV_SRC" ] && OLD_ENV_SRC="$src/.env"
+            [ -f "$src/db.sqlite3" ] && [ -z "$OLD_DB_SRC" ] && OLD_DB_SRC="$src/db.sqlite3"
+            ;;
+          /app/persist|/app/persist/)
+            [ -f "$src/db.sqlite3" ] && [ -z "$OLD_DB_SRC" ] && OLD_DB_SRC="$src/db.sqlite3"
+            ;;
+          */persist|*/persist/)
+            [ -f "$src/db.sqlite3" ] && [ -z "$OLD_DB_SRC" ] && OLD_DB_SRC="$src/db.sqlite3"
+            ;;
+        esac
+      done <<< "$mounts"
+    done <<< "$ids"
+  fi
+
+  local dir
+  for dir in \
+    "$PWD" \
+    "$PWD/futures-monitor-docker" \
+    "$HOME" \
+    "$HOME/futures-monitor-docker" \
+    /root \
+    /root/futures-monitor-docker \
+    /opt \
+    /opt/futures-monitor-docker \
+    /srv \
+    /srv/futures-monitor-docker \
+    /data \
+    /data/futures-monitor-docker; do
+    if [ -z "$OLD_ENV_SRC" ] && [ -f "$dir/backend.env" ]; then
+      OLD_ENV_SRC="$dir/backend.env"
+    fi
+    if [ -z "$OLD_DB_SRC" ] && [ -f "$dir/persist/db.sqlite3" ]; then
+      OLD_DB_SRC="$dir/persist/db.sqlite3"
+    fi
+  done
+
+  if [ -z "$OLD_ENV_SRC" ] || [ -z "$OLD_DB_SRC" ]; then
+    local found
+    found="$(find "$PWD" "$HOME" /opt /srv /data /home -maxdepth 5 -type f \
+      \( -name backend.env -o -path '*/persist/db.sqlite3' \) 2>/dev/null || true)"
+    while IFS= read -r found; do
+      [ -z "$found" ] && continue
+      case "$found" in
+        */persist/db.sqlite3)
+          [ -z "$OLD_DB_SRC" ] && OLD_DB_SRC="$found"
+          ;;
+        */backend.env)
+          if [ -z "$OLD_ENV_SRC" ] && grep -q '^EMAIL_HOST_PASSWORD[[:space:]]*=' "$found" 2>/dev/null; then
+            OLD_ENV_SRC="$found"
+          fi
+          ;;
+      esac
+    done <<< "$found"
+  fi
+}
+
 restore_old_docker_data() {
-  local old_dir="${OLD_DEPLOY_DIR:-$PWD/futures-monitor-docker}"
-  if [ -f "$old_dir/backend.env" ] && [ ! -f "$DEPLOY_DIR/backend/.env" ]; then
+  detect_old_docker_data
+  if [ -n "$OLD_ENV_SRC" ] && [ -f "$OLD_ENV_SRC" ] && [ ! -f "$DEPLOY_DIR/backend/.env" ]; then
     mkdir -p "$DEPLOY_DIR/backend"
-    cp "$old_dir/backend.env" "$DEPLOY_DIR/backend/.env"
+    cp "$OLD_ENV_SRC" "$DEPLOY_DIR/backend/.env"
     chmod 600 "$DEPLOY_DIR/backend/.env"
     echo "已保留旧 Docker 配置文件: $DEPLOY_DIR/backend/.env"
   fi
-  if [ -f "$old_dir/persist/db.sqlite3" ] && [ ! -f "$DEPLOY_DIR/backend/db.sqlite3" ]; then
+  if [ -n "$OLD_DB_SRC" ] && [ -f "$OLD_DB_SRC" ] && [ ! -f "$DEPLOY_DIR/backend/db.sqlite3" ]; then
     mkdir -p "$DEPLOY_DIR/backend"
-    cp "$old_dir/persist/db.sqlite3" "$DEPLOY_DIR/backend/db.sqlite3"
+    cp "$OLD_DB_SRC" "$DEPLOY_DIR/backend/db.sqlite3"
     echo "已保留旧 Docker 数据库: $DEPLOY_DIR/backend/db.sqlite3"
   fi
 }
