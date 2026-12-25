@@ -5,17 +5,23 @@ REPO="${FUTURES_MONITOR_REPO:-tangsi123/kaiyuan}"
 REF="${FUTURES_MONITOR_REF:-main}"
 DEPLOY_DIR="${DEPLOY_DIR:-$PWD/futures-monitor}"
 
+CREDENTIALS_FILE="${FUTURES_MONITOR_CREDENTIALS:-$HOME/.config/futures-monitor/credentials.env}"
+
 usage() {
   cat <<'USAGE'
 用法：
-  export GITHUB_TOKEN=具有 tangsi123/kaiyuan 读取权限的GitHub Token
   bash install-futures-monitor.sh
+
+首次执行会提示输入 GitHub Token 和邮箱授权码（可留空跳过，输入不回显），并保存到本机：
+  ~/.config/futures-monitor/credentials.env  (权限 600，不会进入仓库)
+之后再次执行会自动读取，无需重复 export。
 
 可选环境变量：
   DEPLOY_DIR             安装目录，默认当前目录下 futures-monitor
   FUTURES_MONITOR_REPO   默认 tangsi123/kaiyuan
   FUTURES_MONITOR_REF    默认 main
   PIP_INDEX_URL          pip 镜像，默认 https://repo.huaweicloud.com/repository/pypi/simple
+  FUTURES_MONITOR_CREDENTIALS  本地凭据文件路径
 USAGE
 }
 
@@ -24,18 +30,106 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   exit 0
 fi
 
-if [ -z "${GITHUB_TOKEN:-}" ]; then
-  echo "错误：${REPO} 是私有仓库，请先设置具有读取权限的 GITHUB_TOKEN。" >&2
-  usage >&2
-  exit 1
-fi
-
 for cmd in curl tar python3; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "缺少必要命令：$cmd，请先安装后重试。" >&2
     exit 1
   fi
 done
+
+load_credentials() {
+  if [ ! -f "$CREDENTIALS_FILE" ]; then
+    return 0
+  fi
+  local mode
+  mode="$(stat -c '%a' "$CREDENTIALS_FILE" 2>/dev/null || true)"
+  case "$mode" in
+    600|400) ;;
+    *) echo "警告：$CREDENTIALS_FILE 权限为 ${mode:-未知}，建议执行 chmod 600。" >&2 ;;
+  esac
+  set -a
+  # shellcheck disable=SC1090
+  . "$CREDENTIALS_FILE"
+  set +a
+}
+
+save_credentials() {
+  local cred_dir
+  cred_dir="$(dirname "$CREDENTIALS_FILE")"
+  mkdir -p "$cred_dir"
+  chmod 700 "$cred_dir"
+  FUTURES_MONITOR_CREDENTIALS="$CREDENTIALS_FILE" python3 - <<'PYCRED'
+import json
+import os
+import re
+from pathlib import Path
+
+path = Path(os.environ["FUTURES_MONITOR_CREDENTIALS"])
+keys = ("GITHUB_TOKEN", "EMAIL_HOST_PASSWORD", "TQ_USER", "TQ_PASS")
+values = {key: os.environ.get(key) for key in keys if os.environ.get(key)}
+
+text = path.read_text(encoding="utf-8") if path.exists() else ""
+for key, value in values.items():
+    line = f"{key}={json.dumps(value)}"
+    pattern = re.compile(rf"(?m)^{re.escape(key)}=.*$")
+    if pattern.search(text):
+        text = pattern.sub(line, text, count=1)
+    else:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += line + "\n"
+path.write_text(text, encoding="utf-8")
+os.chmod(path, 0o600)
+PYCRED
+}
+
+load_credentials
+
+restore_old_docker_data() {
+  local old_dir="${OLD_DEPLOY_DIR:-$PWD/futures-monitor-docker}"
+  if [ -f "$old_dir/backend.env" ] && [ ! -f "$DEPLOY_DIR/backend/.env" ]; then
+    mkdir -p "$DEPLOY_DIR/backend"
+    cp "$old_dir/backend.env" "$DEPLOY_DIR/backend/.env"
+    chmod 600 "$DEPLOY_DIR/backend/.env"
+    echo "已保留旧 Docker 配置文件: $DEPLOY_DIR/backend/.env"
+  fi
+  if [ -f "$old_dir/persist/db.sqlite3" ] && [ ! -f "$DEPLOY_DIR/backend/db.sqlite3" ]; then
+    mkdir -p "$DEPLOY_DIR/backend"
+    cp "$old_dir/persist/db.sqlite3" "$DEPLOY_DIR/backend/db.sqlite3"
+    echo "已保留旧 Docker 数据库: $DEPLOY_DIR/backend/db.sqlite3"
+  fi
+}
+
+restore_old_docker_data
+
+if [ -z "${GITHUB_TOKEN:-}" ]; then
+  if [ ! -t 0 ]; then
+    echo "错误：未找到 GITHUB_TOKEN，请交互执行脚本或先设置环境变量。" >&2
+    exit 1
+  fi
+  read -rsp "请输入具有 tangsi123/kaiyuan 读取权限的 GitHub Token（输入不回显）: " GITHUB_TOKEN
+  echo
+  export GITHUB_TOKEN
+fi
+
+if [ -z "${GITHUB_TOKEN:-}" ]; then
+  echo "错误：GitHub Token 不能为空。" >&2
+  exit 1
+fi
+
+if [ -z "${EMAIL_HOST_PASSWORD:-}" ] \
+  && ! grep -Eq '^EMAIL_HOST_PASSWORD[[:space:]]*=[[:space:]]*[^[:space:]]' "$DEPLOY_DIR/backend/.env" 2>/dev/null \
+  && [ -t 0 ]; then
+  read -rsp "请输入邮箱授权码（可留空跳过，输入不回显）: " EMAIL_HOST_PASSWORD
+  echo
+  if [ -n "${EMAIL_HOST_PASSWORD:-}" ]; then
+    export EMAIL_HOST_PASSWORD
+  fi
+fi
+
+if [ -n "${GITHUB_TOKEN:-}" ] || [ -n "${EMAIL_HOST_PASSWORD:-}" ]; then
+  save_credentials
+fi
 
 cleanup_old_docker() {
   if ! command -v docker >/dev/null 2>&1; then
