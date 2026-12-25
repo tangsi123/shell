@@ -21,11 +21,12 @@ bash install-futures-monitor.sh
 
 ## 脚本会做什么
 
-1. 使用 `GITHUB_TOKEN` 从 `tangsi123/kaiyuan` 下载项目源码。
-2. 将源码同步到 `DEPLOY_DIR`（默认当前目录下 `futures-monitor`），已有 `.env`、数据库、日志等运行时文件会保留。
-3. 创建 `.venv`，安装 `backend/requirements.txt` 依赖。
-4. 首次安装生成 `backend/.env` 与随机 `DJANGO_SECRET_KEY`，不会覆盖已有配置。
-5. 执行数据库迁移并启动服务，等待 `http://127.0.0.1:8000/api/status/` 就绪。
+1. 如果本机存在旧 Docker 部署，自动停止并删除 `futures-monitor` 容器，并删除旧 `futures-monitor:*` 镜像；不会删除旧的持久化数据目录（如 `futures-monitor-docker/persist`）。
+2. 使用 `GITHUB_TOKEN` 从 `tangsi123/kaiyuan` 下载项目源码。
+3. 将源码同步到 `DEPLOY_DIR`（默认当前目录下 `futures-monitor`），已有 `.env`、数据库、日志等运行时文件会保留。
+4. 创建 `.venv`，安装 `backend/requirements.txt` 依赖。
+5. 首次安装生成 `backend/.env` 与随机 `DJANGO_SECRET_KEY`，不会覆盖已有配置。
+6. 执行数据库迁移并启动服务，等待 `http://127.0.0.1:8000/api/status/` 就绪。
 
 ## 常用操作
 
