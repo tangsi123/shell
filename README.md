@@ -1,8 +1,8 @@
 # futures-monitor 一键部署
 
-目标机器要求：Linux，Python 3.11.5+，可访问 GitHub API 与 PyPI 镜像源。脚本以源码方式安装并启动 Django、天勤行情服务和监控进程。
+本项目以源码方式部署，不使用 Docker。目标机器要求：Linux，Python 3.11.5+，可访问 GitHub API 与 PyPI 镜像源。脚本会安装并启动 Django、天勤行情服务和监控进程。
 
-`tangsi123/kaiyuan` 为私有仓库，首次执行会提示输入 GitHub Token 和邮箱授权码（可留空跳过，输入不回显），并保存到本机 `~/.config/futures-monitor/credentials.env`（权限 600，不会进入公开仓库）。之后再次执行会自动读取，无需重复 `export`。
+`tangsi123/kaiyuan` 为私有仓库，首次执行会提示输入 GitHub Token 和邮箱授权码（可留空跳过，输入不回显），并保存到本机 `~/.config/futures-monitor/credentials.env`（权限 600，不会进入仓库）。之后再次执行会自动读取，无需重复 `export`。
 
 ```bash
 curl -fL -o install-futures-monitor.sh https://raw.githubusercontent.com/tangsi123/shell/main/install-futures-monitor.sh
@@ -22,13 +22,22 @@ chmod 600 ~/.config/futures-monitor/credentials.env
 
 ## 脚本会做什么
 
-1. 自动从旧 `futures-monitor` Docker 容器的挂载路径及常见目录查找 `backend.env` 和 `persist/db.sqlite3`；找到后若新部署目录没有对应文件，会先复制保留旧配置和数据库，无需手动指定旧目录。
-2. 自动停止并删除旧 `futures-monitor` 容器和旧 `futures-monitor:*` 镜像；不会删除旧持久化数据目录。
-3. 使用 `GITHUB_TOKEN` 从 `tangsi123/kaiyuan` 下载项目源码。
-4. 将源码同步到 `DEPLOY_DIR`（默认当前目录下 `futures-monitor`），已有 `.env`、数据库、日志等运行时文件会保留。
-5. 创建 `.venv`，安装 `backend/requirements.txt` 依赖。
-6. 首次安装生成 `backend/.env` 与随机 `DJANGO_SECRET_KEY`，并将凭据文件中的邮箱授权码等配置项写入 `.env`；其余已有配置保持不变。
+1. 自动查找本机已有的 `futures-monitor` 源码部署目录并复用，优先当前目录下 `futures-monitor`、当前目录、常见安装目录，以及正在运行进程对应的目录；未找到时默认安装到当前目录下 `futures-monitor`。
+2. 停止旧服务，并将已有 `backend/db.sqlite3` 和 `backend/.env` 备份到部署目录的 `backup/`。
+3. 使用 `GITHUB_TOKEN` 从 `tangsi123/kaiyuan` 下载最新源码。
+4. 同步源码到部署目录，保留已有 `.env`、数据库、`.venv`、日志和其他运行数据。
+5. 创建/检查 `.venv`，安装 `backend/requirements.txt` 依赖。
+6. 首次安装生成 `backend/.env` 与随机 `DJANGO_SECRET_KEY`，并将凭据文件中的邮箱授权码等配置项写入 `.env`；已有配置保持不变。
 7. 执行数据库迁移并启动服务，等待 `http://127.0.0.1:8000/api/status/` 就绪。
+
+## 更新项目
+
+重新执行同一组命令即可，脚本会自动定位已有部署目录、备份数据库和配置、同步最新源码、执行迁移并重启服务：
+
+```bash
+curl -fL -o install-futures-monitor.sh https://raw.githubusercontent.com/tangsi123/shell/main/install-futures-monitor.sh
+bash install-futures-monitor.sh
+```
 
 ## 常用操作
 
